@@ -3,17 +3,14 @@ from transformers import (
     AutoModelForSequenceClassification,
     AutoTokenizer,
 )
+
 from core.constants import TOXICITY_THRESHOLD
 
 MODEL_NAME = 'cointegrated/rubert-tiny-toxicity'
 
-print('Загрузка модели...')
-
 tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
 model = AutoModelForSequenceClassification.from_pretrained(MODEL_NAME)
 model.eval()
-
-print('Модель загружена.')
 
 
 def get_toxicity_score(text: str) -> float:

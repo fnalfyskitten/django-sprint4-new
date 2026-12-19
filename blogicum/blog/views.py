@@ -1,33 +1,40 @@
-from django.shortcuts import render, get_object_or_404, redirect
-from blog.models import Post, Category, User, Comment
+from django.core.paginator import Paginator
 from django.contrib.auth.decorators import login_required
-from .forms import PostCreateForm, ProfileEditForm, CommentForm
-from django.contrib.auth.views import LoginView
-from django.urls import reverse
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
-from django.views.generic import CreateView
-from django.views.generic import UpdateView, DeleteView
-from django.db.models import Count
-from django.utils import timezone
+from django.contrib.auth.views import LoginView
 from django.http import Http404
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.generic import CreateView, DeleteView, UpdateView
 
-POSTS_BY_PAGE = 10
+from blog.constants import POSTS_BY_PAGE
+from blog.forms import CommentForm, PostCreateForm, ProfileEditForm
+from blog.models import Category, Comment, Post, User
+
+
+def paginate(request, queryset, per_page=POSTS_BY_PAGE):
+    """Возвращает объект страницы для переданного queryset."""
+    paginator = Paginator(queryset, per_page)
+    page_number = request.GET.get('page')
+    return paginator.get_page(page_number)
 
 
 def index(request):
     sorted_posts = (
         Post.objects.get_published()
-        .order_by('-pub_date')[:POSTS_BY_PAGE]
-        .annotate(comment_count=Count('comment'))
+        .count_comments()
+        .sort_data()
     )
+    page_obj = paginate(request, sorted_posts)
     context = {
-        'page_obj': sorted_posts
+        'page_obj': page_obj
     }
     return render(request, 'blog/index.html', context)
 
 
-def post_detail(request, pk):
-    post = get_object_or_404(Post, pk=pk)
+def post_detail(request, post_id):
+    post = get_object_or_404(Post, pk=post_id)
 
     is_public = (
         post.is_published
@@ -38,7 +45,7 @@ def post_detail(request, pk):
     if not is_public and request.user != post.author:
         raise Http404
 
-    comments = post.comment_set.all()
+    comments = post.comments.all()
     context = {
         'post': post,
         'form': CommentForm(),
@@ -52,36 +59,39 @@ def category_posts(request, slug):
     posts = (
         Post.objects.get_published()
         .filter(category=category)
-        .order_by('-pub_date')[:POSTS_BY_PAGE]
+        .count_comments()
+        .sort_data()
     )
+    page_obj = paginate(request, posts)
     context = {
         'category': category,
-        'page_obj': posts
+        'page_obj': page_obj
     }
     template_name = 'blog/category.html'
     return render(request, template_name, context)
 
 
 @login_required
-def create_post(request, pk=None):
-    if pk is not None:
-        instance = get_object_or_404(Post, pk=pk)
+def create_post(request, post_id=None):
+    if post_id is not None:
+        instance = get_object_or_404(Post, pk=post_id)
         if instance.author != request.user:
-            return redirect('blog:post_detail', pk=pk)
+            return redirect('blog:post_detail', post_id=post_id)
     else:
         instance = None
 
-    if request.method == 'POST':
-        form = PostCreateForm(request.POST, request.FILES, instance=instance)
-        if form.is_valid():
-            post = form.save(commit=False)
-            post.author = request.user
-            post.save()
-            if pk is not None:
-                return redirect('blog:post_detail', pk=post.pk)
-            return redirect('blog:profile', username=request.user.username)
-    else:
-        form = PostCreateForm(instance=instance)
+    form = PostCreateForm(
+        request.POST or None,
+        request.FILES or None,
+        instance=instance
+    )
+    if form.is_valid():
+        post = form.save(commit=False)
+        post.author = request.user
+        post.save()
+        if post_id is not None:
+            return redirect('blog:post_detail', post_id=post.pk)
+        return redirect('blog:profile', username=request.user.username)
 
     return render(request, 'blog/create.html', {'form': form})
 
@@ -91,20 +101,20 @@ def profile(request, username):
 
     if request.user == profile_user:
         posts = (
-            Post.objects.filter(author=profile_user)
+            profile_user.posts.all()
             .select_related('author', 'category', 'location')
-            .annotate(comment_count=Count('comment'))
-            .order_by('-pub_date')
+            .count_comments()
+            .sort_data()
         )
     else:
         posts = (
             Post.objects.get_published()
             .filter(author=profile_user)
-            .annotate(comment_count=Count('comment'))
-            .order_by('-pub_date')
+            .count_comments()
+            .sort_data()
         )
 
-    page_obj = posts[:POSTS_BY_PAGE]
+    page_obj = paginate(request, posts)
 
     context = {
         'profile': profile_user,
@@ -114,35 +124,55 @@ def profile(request, username):
 
 
 @login_required
-def delete_post(request, pk):
-    instance = get_object_or_404(Post, pk=pk)
+def delete_post(request, post_id):
+    instance = get_object_or_404(Post, pk=post_id)
 
     if instance.author != request.user:
-        return redirect('blog:post_detail', pk=instance.pk)
+        return redirect('blog:post_detail', post_id=instance.pk)
 
     if request.method == 'POST':
         instance.delete()
         return redirect('blog:profile', username=request.user.username)
 
-    return render(request, 'blog/create.html', {'post': instance})
+    return render(
+        request, 'blog/create.html',
+        {'form': PostCreateForm(instance=instance)}
+    )
 
 
 @login_required
 def edit_profile(request):
     user = request.user
-
-    if request.method == 'POST':
-        form = ProfileEditForm(request.POST, instance=user)
-        if form.is_valid():
-            form.save()
-            return redirect('blog:profile', username=user.username)
-    else:
-        form = ProfileEditForm(instance=user)
+    form = ProfileEditForm(request.POST or None, instance=user)
+    if form.is_valid():
+        form.save()
+        return redirect('blog:profile', username=user.username)
 
     return render(request, 'blog/profile_edit.html', {'form': form})
 
 
-class CustomLoginView(LoginView):
+class CommentMixin(LoginRequiredMixin, UserPassesTestMixin):
+    model = Comment
+    template_name = 'blog/comment.html'
+
+    def get_object(self, queryset=None):
+        return get_object_or_404(
+            Comment,
+            pk=self.kwargs['comment_id'],
+            post_id=self.kwargs['post_id'],
+        )
+
+    def test_func(self):
+        return self.request.user == self.get_object().author
+
+    def get_success_url(self):
+        return reverse(
+            'blog:post_detail',
+            kwargs={'post_id': self.kwargs['post_id']}
+        )
+
+
+class UserLoginView(LoginView):
     template_name = 'registration/login.html'
 
     def get_success_url(self):
@@ -160,66 +190,25 @@ class CommentCreateView(LoginRequiredMixin, CreateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context['post'] = get_object_or_404(Post, pk=self.kwargs['pk'])
+        context['post'] = get_object_or_404(Post, pk=self.kwargs['post_id'])
         return context
 
     def form_valid(self, form):
-        post = get_object_or_404(Post, pk=self.kwargs['pk'])
+        post = get_object_or_404(Post, pk=self.kwargs['post_id'])
         form.instance.post = post
         form.instance.author = self.request.user
         return super().form_valid(form)
 
     def get_success_url(self):
-        return reverse('blog:post_detail', kwargs={'pk': self.kwargs['pk']})
+        return reverse(
+            'blog:post_detail',
+            kwargs={'post_id': self.kwargs['post_id']}
+        )
 
 
-class CommentUpdateView(LoginRequiredMixin, UserPassesTestMixin, UpdateView):
-    model = Comment
+class CommentUpdateView(CommentMixin, UpdateView):
     form_class = CommentForm
-    template_name = 'blog/comment.html'
-
-    def get_object(self, queryset=None):
-        return get_object_or_404(
-            Comment,
-            pk=self.kwargs['comment_id'],
-            post_id=self.kwargs['pk'],
-        )
-
-    def test_func(self):
-        return self.request.user == self.get_object().author
-
-    def get_success_url(self):
-        return reverse('blog:post_detail',
-                       kwargs={'pk': self.kwargs['pk']})
 
 
-class CommentDeleteView(LoginRequiredMixin, UserPassesTestMixin, DeleteView):
-    model = Comment
-    template_name = 'blog/comment.html'
-
-    def get_object(self, queryset=None):
-        return get_object_or_404(
-            Comment,
-            pk=self.kwargs['comment_id'],
-            post_id=self.kwargs['pk'],
-        )
-
-    def test_func(self):
-        return self.request.user == self.get_object().author
-
-    def get_success_url(self):
-        return reverse('blog:post_detail',
-                       kwargs={'pk': self.kwargs['pk']})
-
-
-def get_publeshed(self):
-    return (
-        self.filter(
-            is_published=True,
-            category__is_published=True,
-            pub_date__lte=timezone.now(),
-        )
-        .select_related('author', 'category', 'location')
-        .annotate(comment_count=Count('comments'))
-        .order_by('-pub_date')
-    )
+class CommentDeleteView(CommentMixin, DeleteView):
+    pass

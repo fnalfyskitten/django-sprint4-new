@@ -1,5 +1,6 @@
 from django.contrib import admin
-from .models import Category, Location, Post
+
+from blog.models import Category, Comment, Location, Post
 
 
 @admin.register(Category)
@@ -23,3 +24,11 @@ class PostAdmin(admin.ModelAdmin):
     list_editable = ('is_published',)
     list_filter = ('is_published', 'category', 'author')
     search_fields = ('title', 'text')
+
+
+@admin.register(Comment)
+class CommentAdmin(admin.ModelAdmin):
+    list_display = ('text', 'author', 'post', 'created_at', 'is_published')
+    list_editable = ('is_published',)
+    list_filter = ('is_published', 'author', 'post')
+    search_fields = ('text', 'author__username')

@@ -1,11 +1,12 @@
-from django.db import models
 from django.contrib.auth.models import User
-from django.utils import timezone
+from django.db import models
+from django.urls import reverse
 
-TITLE_MAX_LENGTH = 256
+from blog.constants import TITLE_MAX_LENGTH, STR_TITLE_MAX_LENGTH
+from blog.managers import PostManager
 
 
-class BasePost(models.Model):
+class PubleshedCreatedModel(models.Model):
     is_published = models.BooleanField(
         default=True,
         verbose_name='Опубликовано',
@@ -20,15 +21,17 @@ class BasePost(models.Model):
         abstract = True
 
 
-class Category(BasePost):
+class Category(PubleshedCreatedModel):
     title = models.CharField(max_length=TITLE_MAX_LENGTH,
                              verbose_name='Заголовок')
     description = models.TextField(verbose_name='Описание')
     slug = models.SlugField(
         unique=True,
         verbose_name='Идентификатор',
-        help_text='Идентификатор страницы для URL; '
-        'разрешены символы латиницы, цифры, дефис и подчёркивание.'
+        help_text=(
+            'Идентификатор страницы для URL; '
+            'разрешены символы латиницы, цифры, дефис и подчёркивание.'
+        )
     )
 
     class Meta:
@@ -36,10 +39,10 @@ class Category(BasePost):
         verbose_name_plural = 'Категории'
 
     def __str__(self):
-        return self.title[:50]
+        return self.title[:STR_TITLE_MAX_LENGTH]
 
 
-class Location(BasePost):
+class Location(PubleshedCreatedModel):
     name = models.CharField(max_length=TITLE_MAX_LENGTH,
                             verbose_name='Название места')
 
@@ -51,24 +54,16 @@ class Location(BasePost):
             return self.name[:50]
 
 
-class PostManager(models.Manager):
-    def get_published(self):
-        now = timezone.now()
-        return self.filter(
-            is_published=True,
-            pub_date__lte=now,
-            category__is_published=True
-        ).select_related('author', 'location', 'category')
-
-
-class Post(BasePost):
+class Post(PubleshedCreatedModel):
     title = models.CharField(max_length=TITLE_MAX_LENGTH,
                              verbose_name='Заголовок')
     text = models.TextField(verbose_name='Текст')
     pub_date = models.DateTimeField(
         verbose_name='Дата и время публикации',
-        help_text='Если установить дату и время в будущем — '
-        'можно делать отложенные публикации.'
+        help_text=(
+            'Если установить дату и время в будущем — '
+            'можно делать отложенные публикации.'
+        )
     )
     image = models.ImageField(upload_to='post/images', blank=True, null=True)
     author = models.ForeignKey(
@@ -95,26 +90,42 @@ class Post(BasePost):
     class Meta:
         verbose_name = 'публикация'
         verbose_name_plural = 'Публикации'
-        default_related_name = 'post'
+        default_related_name = 'posts'
         ordering = ('-pub_date',)
 
     def __str__(self):
-        return self.title[:50]
+        return self.title[:STR_TITLE_MAX_LENGTH]
+
+    def get_success_url(self):
+        return reverse(
+            'blog:post_detail',
+            kwargs={'post_id': self.kwargs['post_id']}
+        )
 
 
-class Comment(BasePost):
+class Comment(PubleshedCreatedModel):
     text = models.TextField(verbose_name='Текст комментария')
     author = models.ForeignKey(
         User,
         on_delete=models.CASCADE,
-        verbose_name='Автор комментария'
+        verbose_name='Автор комментария',
+        related_name='comments'
     )
     post = models.ForeignKey(
         Post,
         on_delete=models.CASCADE,
-        verbose_name='Публикация'
+        verbose_name='Публикация',
+        related_name='comments'
     )
-    created_at = models.DateTimeField(auto_now_add=True)
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+        verbose_name='Добавлено'
+    )
 
     class Meta:
         ordering = ['created_at']
+        verbose_name = 'Комментарий'
+        verbose_name_plural = 'Комментарии'
+
+    def __str__(self):
+        return self.text[:STR_TITLE_MAX_LENGTH]
